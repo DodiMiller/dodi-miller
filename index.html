@@ -346,7 +346,7 @@
       return c;
     }
 
-    // Strict geometric match: 2-way symmetry + Lowe's ratio + RANSAC + determinant & spread checks
+    // Geometric match: Lowe's ratio (0.80) + RANSAC + determinant & spread checks
     function scoreGeometricMatch(camCanvas, refCanvas) {
       const srcCam = cv.imread(camCanvas);
       const srcRef = cv.imread(refCanvas);
@@ -373,33 +373,18 @@
 
       if (des1.rows >= 2 && des2.rows >= 2) {
         const bf = new cv.BFMatcher(cv.NORM_HAMMING, false);
-        const knn12 = new cv.DMatchVectorVector();
-        const knn21 = new cv.DMatchVectorVector();
-        bf.knnMatch(des1, des2, knn12, 2);
-        bf.knnMatch(des2, des1, knn21, 2);
-
-        // Build reverse best-match map for symmetry check
-        const revBest = new Map();
-        for (let i = 0; i < knn21.size(); i++) {
-          const pair = knn21.get(i);
-          if (pair.size() === 2) {
-            const m = pair.get(0);
-            const n = pair.get(1);
-            if (m.distance < 0.78 * n.distance) {
-              revBest.set(m.queryIdx, m.trainIdx);
-            }
-          }
-        }
+        const knnMatches = new cv.DMatchVectorVector();
+        bf.knnMatch(des1, des2, knnMatches, 2);
 
         const goodCamPts = [];
         const goodRefPts = [];
 
-        for (let i = 0; i < knn12.size(); i++) {
-          const pair = knn12.get(i);
+        for (let i = 0; i < knnMatches.size(); i++) {
+          const pair = knnMatches.get(i);
           if (pair.size() === 2) {
             const m = pair.get(0);
             const n = pair.get(1);
-            if (m.distance < 0.75 * n.distance && revBest.get(m.trainIdx) === m.queryIdx) {
+            if (m.distance < 0.80 * n.distance) {
               ratioMatches++;
               const pt1 = kp1.get(m.queryIdx).pt;
               const pt2 = kp2.get(m.trainIdx).pt;
@@ -409,14 +394,13 @@
           }
         }
 
-        if (ratioMatches >= 8) {
+        if (ratioMatches >= 5) {
           const matCam = cv.matFromArray(ratioMatches, 1, cv.CV_32FC2, goodCamPts);
           const matRef = cv.matFromArray(ratioMatches, 1, cv.CV_32FC2, goodRefPts);
           const inlierMask = new cv.Mat();
-          const H = cv.findHomography(matCam, matRef, cv.RANSAC, 4.0, inlierMask);
+          const H = cv.findHomography(matCam, matRef, cv.RANSAC, 5.0, inlierMask);
 
           if (!H.empty() && inlierMask.rows > 0) {
-            // Check homography determinant (rejects mirroring & extreme warping)
             const h00 = H.doubleAt(0, 0), h01 = H.doubleAt(0, 1);
             const h10 = H.doubleAt(1, 0), h11 = H.doubleAt(1, 1);
             const det = h00 * h11 - h01 * h10;
@@ -439,7 +423,7 @@
               spreadPct = Math.round((boxArea / (camCanvas.width * camCanvas.height)) * 100);
             }
 
-            validGeom = det > 0.25 && det < 4.0 && spreadPct >= 12;
+            validGeom = det > 0.2 && det < 5.0 && spreadPct >= 8;
           }
           matCam.delete();
           matRef.delete();
@@ -448,20 +432,18 @@
         }
 
         bf.delete();
-        knn12.delete();
-        knn21.delete();
+        knnMatches.delete();
       }
 
       [srcCam, srcRef, grayCam, grayRef, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
-      const inlierRatio = ratioMatches > 0 ? Math.round((inliers / ratioMatches) * 100) : 0;
-      return { ratioMatches, inliers, inlierRatio, spreadPct, validGeom };
+      return { ratioMatches, inliers, spreadPct, validGeom };
     }
 
     async function captureAndMatch() {
       const video = document.getElementById("video");
       const btn = document.getElementById("captureBtn");
       btn.disabled = true;
-      btn.textContent = "Verifying 2-way stitch geometry...";
+      btn.textContent = "Verifying stitch geometry...";
 
       const camCanvas = document.getElementById("camCanvas");
       camCanvas.width = 480;
@@ -478,7 +460,6 @@
         let bestId = null;
         let bestInliers = 0;
         let bestRatio = 0;
-        let bestInlierPct = 0;
         let bestSpread = 0;
         let bestColor = 0;
         let bestValidGeom = false;
@@ -496,12 +477,11 @@
             const rotCanvas = deg === 0 ? camCanvas : getRotatedCanvas(camCanvas, deg);
             const colScore = colorSimilarityGrid(rotCanvas, refCanvas);
             const geo = scoreGeometricMatch(rotCanvas, refCanvas);
-            const score = (geo.validGeom ? 500 : 0) + geo.inliers * 15 + geo.inlierRatio + colScore;
-            const bestScore = (bestValidGeom ? 500 : 0) + bestInliers * 15 + bestInlierPct + bestColor;
+            const score = (geo.validGeom ? 500 : 0) + geo.inliers * 15 + geo.ratioMatches + colScore;
+            const bestScore = (bestValidGeom ? 500 : 0) + bestInliers * 15 + bestRatio + bestColor;
             if (score > bestScore) {
               bestInliers = geo.inliers;
               bestRatio = geo.ratioMatches;
-              bestInlierPct = geo.inlierRatio;
               bestSpread = geo.spreadPct;
               bestColor = colScore;
               bestValidGeom = geo.validGeom;
@@ -510,13 +490,12 @@
           }
         }
 
-        const isMatch = bestValidGeom && bestInliers >= 8 && bestInlierPct >= 25 && bestColor >= 62;
+        const isMatch = bestValidGeom && bestInliers >= 5 && bestColor >= 60;
         if (bestId !== null && isMatch) {
           await showHatCard(bestId, {
             matched: true,
             inliers: bestInliers,
             ratio: bestRatio,
-            inlierPct: bestInlierPct,
             spread: bestSpread,
             color: bestColor
           });
@@ -527,7 +506,7 @@
             <div class="content">
               <div class="result-banner fail">
                 No Match Found<br/>
-                <span style="font-weight:400;font-size:0.78rem;">${bestInliers} locked (${bestInlierPct}%) • ${bestSpread}% spread • ${bestColor}% zone color</span>
+                <span style="font-weight:400;font-size:0.78rem;">${bestInliers} locked / ${bestRatio} unique • ${bestSpread}% spread • ${bestColor}% zone color</span>
               </div>
               <div class="status" style="padding:6px 4px 12px;">
                 Make sure the hat is flipped inside out in good light, fill the circle with the crown center, and try again.
@@ -566,7 +545,7 @@
           : `<div class="value" style="color:#6b7280;">No lore entries yet.</div>`;
 
         const bannerHTML = scanResult?.matched
-          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.78rem;">${scanResult.inliers} locked (${scanResult.inlierPct}%) • ${scanResult.spread}% spread • ${scanResult.color}% zone color</span></div>`
+          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.78rem;">${scanResult.inliers} locked / ${scanResult.ratio} unique • ${scanResult.spread}% spread • ${scanResult.color}% zone color</span></div>`
           : "";
 
         document.getElementById("app").innerHTML = `
