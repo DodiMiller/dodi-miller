@@ -296,7 +296,7 @@
     }
 
     function colorSimilarity(camCanvas, refCanvas) {
-      const bins = 8; // 8x8x8 RGB color signature
+      const bins = 8;
       const size = bins * bins * bins;
       function getHist(canvas) {
         const ctx = canvas.getContext("2d");
@@ -321,11 +321,11 @@
         m1 += h1[i] * h1[i];
         m2 += h2[i] * h2[i];
       }
-      const sim = (dot / (Math.sqrt(m1 * m2) || 1)) * 100;
-      return Math.round(sim);
+      return Math.round((dot / (Math.sqrt(m1 * m2) || 1)) * 100);
     }
 
-    function scoreORBMatch(camCanvas, refCanvas) {
+    // Lowe's Ratio Test + RANSAC Geometric Homography
+    function scoreGeometricMatch(camCanvas, refCanvas) {
       const srcCam = cv.imread(camCanvas);
       const srcRef = cv.imread(refCanvas);
       const grayCam = new cv.Mat();
@@ -344,27 +344,64 @@
       orb.detectAndCompute(grayCam, mask1, kp1, des1);
       orb.detectAndCompute(grayRef, mask2, kp2, des2);
 
-      let goodMatches = 0;
-      if (des1.rows > 0 && des2.rows > 0) {
-        const bf = new cv.BFMatcher(cv.NORM_HAMMING, true);
-        const matches = new cv.DMatchVector();
-        bf.match(des1, des2, matches);
-        for (let i = 0; i < matches.size(); i++) {
-          if (matches.get(i).distance < 62) goodMatches++;
+      let ratioMatches = 0;
+      let inliers = 0;
+
+      if (des1.rows >= 2 && des2.rows >= 2) {
+        const bf = new cv.BFMatcher(cv.NORM_HAMMING, false);
+        const knnMatches = new cv.DMatchVectorVector();
+        bf.knnMatch(des1, des2, knnMatches, 2);
+
+        const goodCamPts = [];
+        const goodRefPts = [];
+
+        for (let i = 0; i < knnMatches.size(); i++) {
+          const pair = knnMatches.get(i);
+          if (pair.size() === 2) {
+            const m = pair.get(0);
+            const n = pair.get(1);
+            // Lowe's ratio test: keep only unique stitches
+            if (m.distance < 0.78 * n.distance) {
+              ratioMatches++;
+              const pt1 = kp1.get(m.queryIdx).pt;
+              const pt2 = kp2.get(m.trainIdx).pt;
+              goodCamPts.push(pt1.x, pt1.y);
+              goodRefPts.push(pt2.x, pt2.y);
+            }
+          }
         }
+
+        // RANSAC Homography: lock onto exact spatial stitch layout
+        if (ratioMatches >= 6) {
+          const matCam = cv.matFromArray(ratioMatches, 1, cv.CV_32FC2, goodCamPts);
+          const matRef = cv.matFromArray(ratioMatches, 1, cv.CV_32FC2, goodRefPts);
+          const inlierMask = new cv.Mat();
+          const H = cv.findHomography(matCam, matRef, cv.RANSAC, 5.0, inlierMask);
+
+          if (!H.empty() && inlierMask.rows > 0) {
+            for (let i = 0; i < inlierMask.rows; i++) {
+              if (inlierMask.data[i] === 1) inliers++;
+            }
+          }
+          matCam.delete();
+          matRef.delete();
+          inlierMask.delete();
+          H.delete();
+        }
+
         bf.delete();
-        matches.delete();
+        knnMatches.delete();
       }
 
       [srcCam, srcRef, grayCam, grayRef, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
-      return goodMatches;
+      return { ratioMatches, inliers };
     }
 
     async function captureAndMatch() {
       const video = document.getElementById("video");
       const btn = document.getElementById("captureBtn");
       btn.disabled = true;
-      btn.textContent = "Matching stitches & color against Base...";
+      btn.textContent = "Locking stitch geometry...";
 
       const camCanvas = document.getElementById("camCanvas");
       camCanvas.width = 480;
@@ -379,7 +416,8 @@
 
       try {
         let bestId = null;
-        let bestScore = 0;
+        let bestInliers = 0;
+        let bestRatio = 0;
         let bestColor = 0;
 
         for (const id of MINTED_IDS) {
@@ -390,21 +428,28 @@
           refCanvas.height = 480;
           refCanvas.getContext("2d").drawImage(refImg, 0, 0, 480, 480);
 
-          const orbScore = scoreORBMatch(camCanvas, refCanvas);
+          const geo = scoreGeometricMatch(camCanvas, refCanvas);
           const colScore = colorSimilarity(camCanvas, refCanvas);
 
-          const combined = orbScore * 2 + colScore;
-          const bestCombined = bestScore * 2 + bestColor;
+          const combined = geo.inliers * 10 + geo.ratioMatches + colScore;
+          const bestCombined = bestInliers * 10 + bestRatio + bestColor;
           if (combined > bestCombined) {
-            bestScore = orbScore;
+            bestInliers = geo.inliers;
+            bestRatio = geo.ratioMatches;
             bestColor = colScore;
             bestId = id;
           }
         }
 
-        const isMatch = (bestScore >= 10 && bestColor >= 55) || bestScore >= 22;
+        // Strict lock: requires >= 8 geometrically locked stitches AND >= 52% color match
+        const isMatch = bestInliers >= 8 && bestColor >= 52;
         if (bestId !== null && isMatch) {
-          await showHatCard(bestId, { matched: true, score: bestScore, color: bestColor });
+          await showHatCard(bestId, {
+            matched: true,
+            inliers: bestInliers,
+            ratio: bestRatio,
+            color: bestColor
+          });
         } else {
           document.getElementById("badge").className = "badge fail";
           document.getElementById("badge").textContent = "Unverified";
@@ -412,7 +457,7 @@
             <div class="content">
               <div class="result-banner fail">
                 No Match Found<br/>
-                <span style="font-weight:400;font-size:0.8rem;">${bestScore} stitch points • ${bestColor}% color match</span>
+                <span style="font-weight:400;font-size:0.8rem;">${bestInliers} locked stitches • ${bestRatio} unique • ${bestColor}% color</span>
               </div>
               <div class="status" style="padding:6px 4px 12px;">
                 Make sure the hat is flipped inside out in good light, fill the circle with the crown center, and try again.
@@ -451,7 +496,7 @@
           : `<div class="value" style="color:#6b7280;">No lore entries yet.</div>`;
 
         const bannerHTML = scanResult?.matched
-          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.8rem;">${scanResult.score} stitch keypoints • ${scanResult.color}% color match</span></div>`
+          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.8rem;">${scanResult.inliers} locked stitches • ${scanResult.ratio} unique • ${scanResult.color}% color</span></div>`
           : "";
 
         document.getElementById("app").innerHTML = `
