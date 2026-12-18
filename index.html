@@ -339,10 +339,17 @@
     function scoreGeometricMatch(camCanvas, refCanvas) {
       const srcCam = cv.imread(camCanvas);
       const srcRef = cv.imread(refCanvas);
+      const grayCamRaw = new cv.Mat();
+      const grayRefRaw = new cv.Mat();
       const grayCam = new cv.Mat();
       const grayRef = new cv.Mat();
-      cv.cvtColor(srcCam, grayCam, cv.COLOR_RGBA2GRAY);
-      cv.cvtColor(srcRef, grayRef, cv.COLOR_RGBA2GRAY);
+      cv.cvtColor(srcCam, grayCamRaw, cv.COLOR_RGBA2GRAY);
+      cv.cvtColor(srcRef, grayRefRaw, cv.COLOR_RGBA2GRAY);
+
+      // CLAHE local-contrast normalization (evens out shadows & dim room lighting)
+      const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
+      clahe.apply(grayCamRaw, grayCam);
+      clahe.apply(grayRefRaw, grayRef);
 
       const orb = new cv.ORB(1500);
       const kp1 = new cv.KeyPointVector();
@@ -402,7 +409,7 @@
         knnMatches.delete();
       }
 
-      [srcCam, srcRef, grayCam, grayRef, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
+      [srcCam, srcRef, grayCamRaw, grayRefRaw, grayCam, grayRef, clahe, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
       return { ratioMatches, inliers };
     }
 
@@ -453,8 +460,8 @@
           }
         }
 
-        // Strict gate: requires >= 10 locked stitches AND >= 55% 3D RGB color match
-        const isMatch = bestInliers >= 10 && bestColor >= 55;
+        // Balanced gate with CLAHE: >= 7 locked stitches AND >= 55% 3D RGB color match
+        const isMatch = bestInliers >= 7 && bestColor >= 55;
         if (bestId !== null && isMatch) {
           await showHatCard(bestId, {
             matched: true,
