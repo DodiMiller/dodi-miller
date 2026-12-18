@@ -295,33 +295,29 @@
       });
     }
 
-    // Hue-based color match (ignores warm/cool room lighting & shadows)
+    // 3D RGB color histogram (checks hue, saturation, and brightness)
     function colorSimilarity(camCanvas, refCanvas) {
-      const bins = 12;
-      function getHueHist(canvas) {
+      const bins = 8;
+      const size = bins * bins * bins;
+      function getHist(canvas) {
         const ctx = canvas.getContext("2d");
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        const h = new Float32Array(bins);
+        const h = new Float32Array(size);
         let total = 0;
         for (let i = 0; i < data.length; i += 4) {
-          const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
-          const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-          if (d < 0.12) continue; // ignore white/gray/shadow pixels
-          let hue = 0;
-          if (max === r) hue = ((g - b) / d + 6) % 6;
-          else if (max === g) hue = (b - r) / d + 2;
-          else hue = (r - g) / d + 4;
-          const bin = Math.min(bins - 1, Math.floor((hue / 6) * bins));
-          h[bin]++;
+          const r = Math.min(bins - 1, Math.floor(data[i] / 32));
+          const g = Math.min(bins - 1, Math.floor(data[i + 1] / 32));
+          const b = Math.min(bins - 1, Math.floor(data[i + 2] / 32));
+          h[r * bins * bins + g * bins + b]++;
           total++;
         }
-        for (let i = 0; i < bins; i++) h[i] /= (total || 1);
+        for (let i = 0; i < size; i++) h[i] /= (total || 1);
         return h;
       }
-      const h1 = getHueHist(camCanvas);
-      const h2 = getHueHist(refCanvas);
+      const h1 = getHist(camCanvas);
+      const h2 = getHist(refCanvas);
       let dot = 0, m1 = 0, m2 = 0;
-      for (let i = 0; i < bins; i++) {
+      for (let i = 0; i < size; i++) {
         dot += h1[i] * h2[i];
         m1 += h1[i] * h1[i];
         m2 += h2[i] * h2[i];
@@ -329,7 +325,6 @@
       return Math.round((dot / (Math.sqrt(m1 * m2) || 1)) * 100);
     }
 
-    // Rotate snapshot so user doesn't have to twist the hat
     function getRotatedCanvas(srcCanvas, deg) {
       const c = document.createElement("canvas");
       c.width = srcCanvas.width;
@@ -341,7 +336,6 @@
       return c;
     }
 
-    // Lowe's Ratio Test + RANSAC Geometric Homography
     function scoreGeometricMatch(camCanvas, refCanvas) {
       const srcCam = cv.imread(camCanvas);
       const srcRef = cv.imread(refCanvas);
@@ -459,7 +453,8 @@
           }
         }
 
-        const isMatch = (bestInliers >= 5 && bestRatio >= 10 && bestColor >= 52) || bestInliers >= 8;
+        // Strict gate: requires >= 10 locked stitches AND >= 55% 3D RGB color match
+        const isMatch = bestInliers >= 10 && bestColor >= 55;
         if (bestId !== null && isMatch) {
           await showHatCard(bestId, {
             matched: true,
