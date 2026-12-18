@@ -243,9 +243,6 @@
           <button id="scanBtn" class="btn" ${cvReady ? "" : "disabled"} onclick="startScanner()">
             ${cvReady ? "Scan Crown to Authenticate" : "Loading Vision Engine..."}
           </button>
-          <button class="btn secondary" onclick="showHatCard(1)">
-            View Hat #001 Directly
-          </button>
         </div>
       `;
     }
@@ -295,34 +292,47 @@
       });
     }
 
-    // 3D RGB color histogram (checks hue, saturation, and brightness)
-    function colorSimilarity(camCanvas, refCanvas) {
-      const bins = 8;
+    // 3x3 Spatial 3D RGB Color Check (verifies colors are in the SAME zones)
+    function colorSimilarityGrid(camCanvas, refCanvas) {
+      const bins = 6;
       const size = bins * bins * bins;
-      function getHist(canvas) {
-        const ctx = canvas.getContext("2d");
-        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        const h = new Float32Array(size);
+      const w = camCanvas.width;
+      const h = camCanvas.height;
+      const cellW = Math.floor(w / 3);
+      const cellH = Math.floor(h / 3);
+      const camCtx = camCanvas.getContext("2d");
+      const refCtx = refCanvas.getContext("2d");
+
+      function getCellHist(ctx, x0, y0) {
+        const data = ctx.getImageData(x0, y0, cellW, cellH).data;
+        const hist = new Float32Array(size);
         let total = 0;
         for (let i = 0; i < data.length; i += 4) {
-          const r = Math.min(bins - 1, Math.floor(data[i] / 32));
-          const g = Math.min(bins - 1, Math.floor(data[i + 1] / 32));
-          const b = Math.min(bins - 1, Math.floor(data[i + 2] / 32));
-          h[r * bins * bins + g * bins + b]++;
+          const r = Math.min(bins - 1, Math.floor(data[i] / 43));
+          const g = Math.min(bins - 1, Math.floor(data[i + 1] / 43));
+          const b = Math.min(bins - 1, Math.floor(data[i + 2] / 43));
+          hist[r * bins * bins + g * bins + b]++;
           total++;
         }
-        for (let i = 0; i < size; i++) h[i] /= (total || 1);
-        return h;
+        for (let i = 0; i < size; i++) hist[i] /= (total || 1);
+        return hist;
       }
-      const h1 = getHist(camCanvas);
-      const h2 = getHist(refCanvas);
-      let dot = 0, m1 = 0, m2 = 0;
-      for (let i = 0; i < size; i++) {
-        dot += h1[i] * h2[i];
-        m1 += h1[i] * h1[i];
-        m2 += h2[i] * h2[i];
+
+      let sumScore = 0;
+      for (let gy = 0; gy < 3; gy++) {
+        for (let gx = 0; gx < 3; gx++) {
+          const h1 = getCellHist(camCtx, gx * cellW, gy * cellH);
+          const h2 = getCellHist(refCtx, gx * cellW, gy * cellH);
+          let dot = 0, m1 = 0, m2 = 0;
+          for (let i = 0; i < size; i++) {
+            dot += h1[i] * h2[i];
+            m1 += h1[i] * h1[i];
+            m2 += h2[i] * h2[i];
+          }
+          sumScore += dot / (Math.sqrt(m1 * m2) || 1);
+        }
       }
-      return Math.round((dot / (Math.sqrt(m1 * m2) || 1)) * 100);
+      return Math.round((sumScore / 9) * 100);
     }
 
     function getRotatedCanvas(srcCanvas, deg) {
@@ -336,20 +346,14 @@
       return c;
     }
 
+    // Strict geometric match: 2-way symmetry + Lowe's ratio + RANSAC + determinant & spread checks
     function scoreGeometricMatch(camCanvas, refCanvas) {
       const srcCam = cv.imread(camCanvas);
       const srcRef = cv.imread(refCanvas);
-      const grayCamRaw = new cv.Mat();
-      const grayRefRaw = new cv.Mat();
       const grayCam = new cv.Mat();
       const grayRef = new cv.Mat();
-      cv.cvtColor(srcCam, grayCamRaw, cv.COLOR_RGBA2GRAY);
-      cv.cvtColor(srcRef, grayRefRaw, cv.COLOR_RGBA2GRAY);
-
-      // CLAHE local-contrast normalization
-      const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
-      clahe.apply(grayCamRaw, grayCam);
-      clahe.apply(grayRefRaw, grayRef);
+      cv.cvtColor(srcCam, grayCam, cv.COLOR_RGBA2GRAY);
+      cv.cvtColor(srcRef, grayRef, cv.COLOR_RGBA2GRAY);
 
       const orb = new cv.ORB(1500);
       const kp1 = new cv.KeyPointVector();
@@ -364,21 +368,38 @@
 
       let ratioMatches = 0;
       let inliers = 0;
+      let spreadPct = 0;
+      let validGeom = false;
 
       if (des1.rows >= 2 && des2.rows >= 2) {
         const bf = new cv.BFMatcher(cv.NORM_HAMMING, false);
-        const knnMatches = new cv.DMatchVectorVector();
-        bf.knnMatch(des1, des2, knnMatches, 2);
+        const knn12 = new cv.DMatchVectorVector();
+        const knn21 = new cv.DMatchVectorVector();
+        bf.knnMatch(des1, des2, knn12, 2);
+        bf.knnMatch(des2, des1, knn21, 2);
 
-        const goodCamPts = [];
-        const goodRefPts = [];
-
-        for (let i = 0; i < knnMatches.size(); i++) {
-          const pair = knnMatches.get(i);
+        // Build reverse best-match map for symmetry check
+        const revBest = new Map();
+        for (let i = 0; i < knn21.size(); i++) {
+          const pair = knn21.get(i);
           if (pair.size() === 2) {
             const m = pair.get(0);
             const n = pair.get(1);
             if (m.distance < 0.78 * n.distance) {
+              revBest.set(m.queryIdx, m.trainIdx);
+            }
+          }
+        }
+
+        const goodCamPts = [];
+        const goodRefPts = [];
+
+        for (let i = 0; i < knn12.size(); i++) {
+          const pair = knn12.get(i);
+          if (pair.size() === 2) {
+            const m = pair.get(0);
+            const n = pair.get(1);
+            if (m.distance < 0.75 * n.distance && revBest.get(m.trainIdx) === m.queryIdx) {
               ratioMatches++;
               const pt1 = kp1.get(m.queryIdx).pt;
               const pt2 = kp2.get(m.trainIdx).pt;
@@ -388,16 +409,37 @@
           }
         }
 
-        if (ratioMatches >= 6) {
+        if (ratioMatches >= 8) {
           const matCam = cv.matFromArray(ratioMatches, 1, cv.CV_32FC2, goodCamPts);
           const matRef = cv.matFromArray(ratioMatches, 1, cv.CV_32FC2, goodRefPts);
           const inlierMask = new cv.Mat();
-          const H = cv.findHomography(matCam, matRef, cv.RANSAC, 5.0, inlierMask);
+          const H = cv.findHomography(matCam, matRef, cv.RANSAC, 4.0, inlierMask);
 
           if (!H.empty() && inlierMask.rows > 0) {
+            // Check homography determinant (rejects mirroring & extreme warping)
+            const h00 = H.doubleAt(0, 0), h01 = H.doubleAt(0, 1);
+            const h10 = H.doubleAt(1, 0), h11 = H.doubleAt(1, 1);
+            const det = h00 * h11 - h01 * h10;
+
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
             for (let i = 0; i < inlierMask.rows; i++) {
-              if (inlierMask.data[i] === 1) inliers++;
+              if (inlierMask.data[i] === 1) {
+                inliers++;
+                const x = goodCamPts[i * 2];
+                const y = goodCamPts[i * 2 + 1];
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
             }
+
+            if (inliers >= 2) {
+              const boxArea = (maxX - minX) * (maxY - minY);
+              spreadPct = Math.round((boxArea / (camCanvas.width * camCanvas.height)) * 100);
+            }
+
+            validGeom = det > 0.25 && det < 4.0 && spreadPct >= 12;
           }
           matCam.delete();
           matRef.delete();
@@ -406,18 +448,20 @@
         }
 
         bf.delete();
-        knnMatches.delete();
+        knn12.delete();
+        knn21.delete();
       }
 
-      [srcCam, srcRef, grayCamRaw, grayRefRaw, grayCam, grayRef, clahe, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
-      return { ratioMatches, inliers };
+      [srcCam, srcRef, grayCam, grayRef, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
+      const inlierRatio = ratioMatches > 0 ? Math.round((inliers / ratioMatches) * 100) : 0;
+      return { ratioMatches, inliers, inlierRatio, spreadPct, validGeom };
     }
 
     async function captureAndMatch() {
       const video = document.getElementById("video");
       const btn = document.getElementById("captureBtn");
       btn.disabled = true;
-      btn.textContent = "Checking all angles & stitch geometry...";
+      btn.textContent = "Verifying 2-way stitch geometry...";
 
       const camCanvas = document.getElementById("camCanvas");
       camCanvas.width = 480;
@@ -434,7 +478,10 @@
         let bestId = null;
         let bestInliers = 0;
         let bestRatio = 0;
+        let bestInlierPct = 0;
+        let bestSpread = 0;
         let bestColor = 0;
+        let bestValidGeom = false;
 
         const angles = [0, 90, 180, 270];
         for (const id of MINTED_IDS) {
@@ -445,28 +492,32 @@
           refCanvas.height = 480;
           refCanvas.getContext("2d").drawImage(refImg, 0, 0, 480, 480);
 
-          const colScore = colorSimilarity(camCanvas, refCanvas);
           for (const deg of angles) {
             const rotCanvas = deg === 0 ? camCanvas : getRotatedCanvas(camCanvas, deg);
+            const colScore = colorSimilarityGrid(rotCanvas, refCanvas);
             const geo = scoreGeometricMatch(rotCanvas, refCanvas);
-            const combined = geo.inliers * 10 + geo.ratioMatches + colScore;
-            const bestCombined = bestInliers * 10 + bestRatio + bestColor;
-            if (combined > bestCombined) {
+            const score = (geo.validGeom ? 500 : 0) + geo.inliers * 15 + geo.inlierRatio + colScore;
+            const bestScore = (bestValidGeom ? 500 : 0) + bestInliers * 15 + bestInlierPct + bestColor;
+            if (score > bestScore) {
               bestInliers = geo.inliers;
               bestRatio = geo.ratioMatches;
+              bestInlierPct = geo.inlierRatio;
+              bestSpread = geo.spreadPct;
               bestColor = colScore;
+              bestValidGeom = geo.validGeom;
               bestId = id;
             }
           }
         }
 
-        // Updated threshold: >= 5 locked stitches AND >= 62% 3D RGB color match
-        const isMatch = bestInliers >= 5 && bestColor >= 62;
+        const isMatch = bestValidGeom && bestInliers >= 8 && bestInlierPct >= 25 && bestColor >= 62;
         if (bestId !== null && isMatch) {
           await showHatCard(bestId, {
             matched: true,
             inliers: bestInliers,
             ratio: bestRatio,
+            inlierPct: bestInlierPct,
+            spread: bestSpread,
             color: bestColor
           });
         } else {
@@ -476,7 +527,7 @@
             <div class="content">
               <div class="result-banner fail">
                 No Match Found<br/>
-                <span style="font-weight:400;font-size:0.8rem;">${bestInliers} locked stitches • ${bestRatio} unique • ${bestColor}% color</span>
+                <span style="font-weight:400;font-size:0.78rem;">${bestInliers} locked (${bestInlierPct}%) • ${bestSpread}% spread • ${bestColor}% zone color</span>
               </div>
               <div class="status" style="padding:6px 4px 12px;">
                 Make sure the hat is flipped inside out in good light, fill the circle with the crown center, and try again.
@@ -515,7 +566,7 @@
           : `<div class="value" style="color:#6b7280;">No lore entries yet.</div>`;
 
         const bannerHTML = scanResult?.matched
-          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.8rem;">${scanResult.inliers} locked stitches • ${scanResult.ratio} unique • ${scanResult.color}% color</span></div>`
+          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.78rem;">${scanResult.inliers} locked (${scanResult.inlierPct}%) • ${scanResult.spread}% spread • ${scanResult.color}% zone color</span></div>`
           : "";
 
         document.getElementById("app").innerHTML = `
