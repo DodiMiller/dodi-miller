@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dodi Miller — On-Chain Verification</title>
+  <title>Dodi Miller — Stitch Authenticator</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.17.0/ethers.umd.min.js"></script>
+  <script async src="https://docs.opencv.org/4.x/opencv.js" onload="onOpenCvReady()"></script>
   <style>
     body {
       margin: 0;
@@ -13,7 +14,7 @@
       color: #f4f4f5;
       display: flex;
       justify-content: center;
-      padding: 24px 16px;
+      padding: 20px 14px;
     }
     .card {
       width: 100%;
@@ -25,21 +26,52 @@
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
     }
     .header {
-      padding: 18px 20px;
+      padding: 16px 20px;
       border-bottom: 1px solid #2a2a32;
       display: flex;
       justify-content: space-between;
       align-items: center;
     }
-    .brand { font-weight: 700; font-size: 1.1rem; letter-spacing: 0.02em; }
+    .brand { font-weight: 700; font-size: 1.05rem; letter-spacing: 0.02em; }
     .badge {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       font-weight: 600;
       background: rgba(0, 82, 255, 0.18);
       color: #6ea8ff;
       border: 1px solid rgba(0, 82, 255, 0.4);
       padding: 4px 10px;
       border-radius: 999px;
+    }
+    .badge.ok {
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .badge.fail {
+      background: rgba(239, 68, 68, 0.18);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+    .scanner-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      background: #0a0a0c;
+      overflow: hidden;
+      display: none;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .reticle {
+      position: absolute;
+      inset: 14%;
+      border: 2px dashed rgba(110, 168, 255, 0.85);
+      border-radius: 50%;
+      pointer-events: none;
+      box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.42);
     }
     .photo {
       width: 100%;
@@ -48,7 +80,7 @@
       background: #1f1f24;
       display: block;
     }
-    .content { padding: 20px; }
+    .content { padding: 18px 20px 22px; }
     .label {
       font-size: 0.7rem;
       text-transform: uppercase;
@@ -59,11 +91,11 @@
     .value {
       font-size: 0.92rem;
       word-break: break-all;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       background: #0d0d0f;
       border: 1px solid #2a2a32;
       padding: 8px 10px;
@@ -80,34 +112,80 @@
     }
     .btn {
       display: block;
+      width: 100%;
+      box-sizing: border-box;
       text-align: center;
-      margin-top: 16px;
-      padding: 12px;
+      margin-top: 12px;
+      padding: 13px;
+      border: none;
       border-radius: 10px;
       background: #0052ff;
       color: #fff;
       text-decoration: none;
       font-weight: 600;
-      font-size: 0.9rem;
+      font-size: 0.92rem;
+      cursor: pointer;
     }
-    .status { text-align: center; padding: 48px 20px; color: #9ca3af; }
+    .btn.secondary {
+      background: #23232b;
+      border: 1px solid #32323d;
+      color: #e4e4e7;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status {
+      text-align: center;
+      padding: 28px 18px;
+      color: #a1a1aa;
+      font-size: 0.9rem;
+      line-height: 1.45;
+    }
+    .result-banner {
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+      text-align: center;
+    }
+    .result-banner.ok {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+    }
+    .result-banner.fail {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    canvas { display: none; }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="header">
       <div class="brand">Dodi Miller <span id="tokenTitle" style="color:#9ca3af;font-weight:400;"></span></div>
-      <div class="badge">Verified on Base</div>
+      <div id="badge" class="badge">Base Mainnet</div>
     </div>
+
+    <div id="scannerBox" class="scanner-box">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="reticle"></div>
+    </div>
+
     <div id="app">
-      <div class="status">Reading Base Mainnet...</div>
+      <div class="status">Loading Base Mainnet &amp; Stitch Engine...</div>
     </div>
   </div>
+
+  <canvas id="camCanvas"></canvas>
+  <canvas id="refCanvas"></canvas>
 
   <script>
     const CONTRACT_ADDRESS = "0xfD49B8e1c408ba4f174AD3005203862fA0B43D13";
     const RPC_URL = "https://mainnet.base.org";
     const IPFS_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
+    // Add future minted token IDs here as you drop new hats (e.g. [1, 2, 3])
+    const MINTED_IDS = [1];
 
     const ABI = [
       "function hats(uint256) view returns (bytes32 stitchHash, string baselineURI, string colorway)",
@@ -115,53 +193,260 @@
       "function getLore(uint256) view returns (string[])"
     ];
 
+    let cvReady = false;
+    let stream = null;
+    const hatCache = {};
+
+    function onOpenCvReady() {
+      cvReady = true;
+      const btn = document.getElementById("scanBtn");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Scan Crown to Authenticate";
+      }
+    }
+
     const params = new URLSearchParams(window.location.search);
-    const tokenId = params.get("id") || "1";
-    document.getElementById("tokenTitle").textContent = `#${String(tokenId).padStart(3, "0")}`;
+    const directId = params.get("id");
 
-    async function loadHat() {
-      const app = document.getElementById("app");
+    async function fetchHatData(tokenId) {
+      if (hatCache[tokenId]) return hatCache[tokenId];
+      const provider = new ethers.JsonRpcProvider(RPC_URL);
+      const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, provider);
+      const [hat, owner, lore] = await Promise.all([
+        contract.hats(tokenId),
+        contract.ownerOf(tokenId),
+        contract.getLore(tokenId)
+      ]);
+      const data = {
+        id: tokenId,
+        stitchHash: hat.stitchHash,
+        colorway: hat.colorway,
+        imageURL: hat.baselineURI.replace("ipfs://", IPFS_GATEWAY),
+        owner,
+        lore
+      };
+      hatCache[tokenId] = data;
+      return data;
+    }
+
+    function renderHome() {
+      stopCamera();
+      document.getElementById("tokenTitle").textContent = "";
+      document.getElementById("badge").className = "badge";
+      document.getElementById("badge").textContent = "Base Mainnet";
+      document.getElementById("app").innerHTML = `
+        <div class="content">
+          <div class="status" style="padding:18px 8px 10px;">
+            Flip your Dodi Miller hat inside out and point your camera directly at the center crown stitches.
+          </div>
+          <button id="scanBtn" class="btn" ${cvReady ? "" : "disabled"} onclick="startScanner()">
+            ${cvReady ? "Scan Crown to Authenticate" : "Loading Vision Engine..."}
+          </button>
+          <button class="btn secondary" onclick="showHatCard(1)">
+            View Hat #001 Directly
+          </button>
+        </div>
+      `;
+    }
+
+    async function startScanner() {
+      const box = document.getElementById("scannerBox");
+      const video = document.getElementById("video");
+      box.style.display = "block";
+      document.getElementById("app").innerHTML = `
+        <div class="content">
+          <div class="status" style="padding:6px 4px 12px;">
+            Center the inside-out crown inside the circle, hold steady, and tap Capture.
+          </div>
+          <button id="captureBtn" class="btn" onclick="captureAndMatch()">Capture &amp; Verify Stitches</button>
+          <button class="btn secondary" onclick="renderHome()">Cancel</button>
+        </div>
+      `;
       try {
-        const provider = new ethers.JsonRpcProvider(RPC_URL);
-        const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, provider);
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 640 } },
+          audio: false
+        });
+        video.srcObject = stream;
+      } catch (e) {
+        document.getElementById("app").innerHTML = `
+          <div class="status">Camera permission denied or unavailable.<br/><br/><small>${e.message}</small></div>
+          <div class="content"><button class="btn secondary" onclick="renderHome()">Back</button></div>
+        `;
+      }
+    }
 
-        const [hat, owner, lore] = await Promise.all([
-          contract.hats(tokenId),
-          contract.ownerOf(tokenId),
-          contract.getLore(tokenId)
-        ]);
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      document.getElementById("scannerBox").style.display = "none";
+    }
 
-        const imageURL = hat.baselineURI.replace("ipfs://", IPFS_GATEWAY);
-        const loreHTML = lore.length
-          ? lore.map(entry => `<div class="lore-item">${entry}</div>`).join("")
+    function loadImageCORS(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("Could not load IPFS baseline image for matching."));
+        img.src = url;
+      });
+    }
+
+    function scoreORBMatch(camCanvas, refCanvas) {
+      const srcCam = cv.imread(camCanvas);
+      const srcRef = cv.imread(refCanvas);
+      const grayCam = new cv.Mat();
+      const grayRef = new cv.Mat();
+      cv.cvtColor(srcCam, grayCam, cv.COLOR_RGBA2GRAY);
+      cv.cvtColor(srcRef, grayRef, cv.COLOR_RGBA2GRAY);
+
+      const orb = new cv.ORB(800);
+      const kp1 = new cv.KeyPointVector();
+      const kp2 = new cv.KeyPointVector();
+      const des1 = new cv.Mat();
+      const des2 = new cv.Mat();
+      const mask1 = new cv.Mat();
+      const mask2 = new cv.Mat();
+
+      orb.detectAndCompute(grayCam, mask1, kp1, des1);
+      orb.detectAndCompute(grayRef, mask2, kp2, des2);
+
+      let goodMatches = 0;
+      if (des1.rows > 0 && des2.rows > 0) {
+        const bf = new cv.BFMatcher(cv.NORM_HAMMING, true);
+        const matches = new cv.DMatchVector();
+        bf.match(des1, des2, matches);
+        for (let i = 0; i < matches.size(); i++) {
+          if (matches.get(i).distance < 52) goodMatches++;
+        }
+        bf.delete();
+        matches.delete();
+      }
+
+      [srcCam, srcRef, grayCam, grayRef, orb, kp1, kp2, des1, des2, mask1, mask2].forEach(m => m.delete());
+      return goodMatches;
+    }
+
+    async function captureAndMatch() {
+      const video = document.getElementById("video");
+      const btn = document.getElementById("captureBtn");
+      btn.disabled = true;
+      btn.textContent = "Matching stitches against Base...";
+
+      const camCanvas = document.getElementById("camCanvas");
+      camCanvas.width = 480;
+      camCanvas.height = 480;
+      const cCtx = camCanvas.getContext("2d");
+      const side = Math.min(video.videoWidth, video.videoHeight);
+      const sx = (video.videoWidth - side) / 2;
+      const sy = (video.videoHeight - side) / 2;
+      cCtx.drawImage(video, sx, sy, side, side, 0, 0, 480, 480);
+
+      stopCamera();
+
+      try {
+        let bestId = null;
+        let bestScore = 0;
+
+        for (const id of MINTED_IDS) {
+          const data = await fetchHatData(id);
+          const refImg = await loadImageCORS(data.imageURL);
+          const refCanvas = document.getElementById("refCanvas");
+          refCanvas.width = 480;
+          refCanvas.height = 480;
+          refCanvas.getContext("2d").drawImage(refImg, 0, 0, 480, 480);
+
+          const score = scoreORBMatch(camCanvas, refCanvas);
+          if (score > bestScore) {
+            bestScore = score;
+            bestId = id;
+          }
+        }
+
+        const MATCH_THRESHOLD = 18;
+        if (bestId !== null && bestScore >= MATCH_THRESHOLD) {
+          await showHatCard(bestId, { matched: true, score: bestScore });
+        } else {
+          document.getElementById("badge").className = "badge fail";
+          document.getElementById("badge").textContent = "Unverified";
+          document.getElementById("app").innerHTML = `
+            <div class="content">
+              <div class="result-banner fail">No Match Found (${bestScore} stitch points matched)</div>
+              <div class="status" style="padding:6px 4px 12px;">
+                Make sure the hat is flipped inside out in good light, fill the circle with the crown center, and try again.
+              </div>
+              <button class="btn" onclick="startScanner()">Try Scan Again</button>
+              <button class="btn secondary" onclick="renderHome()">Back</button>
+            </div>
+          `;
+        }
+      } catch (err) {
+        document.getElementById("app").innerHTML = `
+          <div class="status">Scan error:<br/><br/><small>${err.message}</small></div>
+          <div class="content"><button class="btn secondary" onclick="renderHome()">Back</button></div>
+        `;
+      }
+    }
+
+    async function showHatCard(tokenId, scanResult = null) {
+      stopCamera();
+      document.getElementById("tokenTitle").textContent = `#${String(tokenId).padStart(3, "0")}`;
+      const badge = document.getElementById("badge");
+      if (scanResult?.matched) {
+        badge.className = "badge ok";
+        badge.textContent = "Stitch Match";
+      } else {
+        badge.className = "badge";
+        badge.textContent = "Verified on Base";
+      }
+
+      document.getElementById("app").innerHTML = `<div class="status">Reading Base Mainnet...</div>`;
+
+      try {
+        const data = await fetchHatData(tokenId);
+        const loreHTML = data.lore.length
+          ? data.lore.map(entry => `<div class="lore-item">${entry}</div>`).join("")
           : `<div class="value" style="color:#6b7280;">No lore entries yet.</div>`;
 
-        app.innerHTML = `
-          <img class="photo" src="${imageURL}" alt="Hat #${tokenId} Crown Stitch Fingerprint" />
+        const bannerHTML = scanResult?.matched
+          ? `<div class="result-banner ok">Authentic Crown Match — ${scanResult.score} stitch keypoints locked</div>`
+          : "";
+
+        document.getElementById("app").innerHTML = `
+          <img class="photo" src="${data.imageURL}" alt="Hat #${tokenId} Crown Stitch Fingerprint" />
           <div class="content">
+            ${bannerHTML}
             <div class="label">Colorway</div>
-            <div class="value"><strong>${hat.colorway}</strong></div>
+            <div class="value"><strong>${data.colorway}</strong></div>
 
             <div class="label">Current Owner</div>
-            <div class="value mono">${owner}</div>
+            <div class="value mono">${data.owner}</div>
 
             <div class="label">Baseline Stitch Hash (PUF)</div>
-            <div class="value mono">${hat.stitchHash}</div>
+            <div class="value mono">${data.stitchHash}</div>
 
-            <div class="label">Provenance & Lore Log</div>
+            <div class="label">Provenance &amp; Lore Log</div>
             ${loreHTML}
 
             <a class="btn" href="https://basescan.org/token/${CONTRACT_ADDRESS}?a=${tokenId}" target="_blank">
               View Token on BaseScan
             </a>
+            <button class="btn secondary" onclick="startScanner()">Scan Another Hat</button>
           </div>
         `;
       } catch (err) {
-        app.innerHTML = `<div class="status">Could not load Hat #${tokenId}.<br/><br/><small>${err.message}</small></div>`;
+        document.getElementById("app").innerHTML = `<div class="status">Could not load Hat #${tokenId}.<br/><br/><small>${err.message}</small></div>`;
       }
     }
 
-    loadHat();
+    if (directId) {
+      showHatCard(directId);
+    } else {
+      renderHome();
+    }
   </script>
 </body>
 </html>
