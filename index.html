@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dodi Miller — On-Chain Verification</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.17.0/ethers.umd.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0d0d0f;
+      color: #f4f4f5;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #16161a;
+      border: 1px solid #2a2a32;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      padding: 18px 20px;
+      border-bottom: 1px solid #2a2a32;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .brand { font-weight: 700; font-size: 1.1rem; letter-spacing: 0.02em; }
+    .badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      background: rgba(0, 82, 255, 0.18);
+      color: #6ea8ff;
+      border: 1px solid rgba(0, 82, 255, 0.4);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .photo {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      background: #1f1f24;
+      display: block;
+    }
+    .content { padding: 20px; }
+    .label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #9ca3af;
+      margin-bottom: 4px;
+    }
+    .value {
+      font-size: 0.92rem;
+      word-break: break-all;
+      margin-bottom: 16px;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      background: #0d0d0f;
+      border: 1px solid #2a2a32;
+      padding: 8px 10px;
+      border-radius: 8px;
+      color: #d1d5db;
+    }
+    .lore-item {
+      background: #0d0d0f;
+      border-left: 3px solid #0052ff;
+      padding: 10px 12px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      font-size: 0.9rem;
+    }
+    .btn {
+      display: block;
+      text-align: center;
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 10px;
+      background: #0052ff;
+      color: #fff;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+    .status { text-align: center; padding: 48px 20px; color: #9ca3af; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="brand">Dodi Miller <span id="tokenTitle" style="color:#9ca3af;font-weight:400;"></span></div>
+      <div class="badge">Verified on Base</div>
+    </div>
+    <div id="app">
+      <div class="status">Reading Base Mainnet...</div>
+    </div>
+  </div>
+
+  <script>
+    const CONTRACT_ADDRESS = "0xfD49B8e1c408ba4f174AD3005203862fA0B43D13";
+    const RPC_URL = "https://mainnet.base.org";
+    const IPFS_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
+
+    const ABI = [
+      "function hats(uint256) view returns (bytes32 stitchHash, string baselineURI, string colorway)",
+      "function ownerOf(uint256) view returns (address)",
+      "function getLore(uint256) view returns (string[])"
+    ];
+
+    const params = new URLSearchParams(window.location.search);
+    const tokenId = params.get("id") || "1";
+    document.getElementById("tokenTitle").textContent = `#${String(tokenId).padStart(3, "0")}`;
+
+    async function loadHat() {
+      const app = document.getElementById("app");
+      try {
+        const provider = new ethers.JsonRpcProvider(RPC_URL);
+        const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, provider);
+
+        const [hat, owner, lore] = await Promise.all([
+          contract.hats(tokenId),
+          contract.ownerOf(tokenId),
+          contract.getLore(tokenId)
+        ]);
+
+        const imageURL = hat.baselineURI.replace("ipfs://", IPFS_GATEWAY);
+        const loreHTML = lore.length
+          ? lore.map(entry => `<div class="lore-item">${entry}</div>`).join("")
+          : `<div class="value" style="color:#6b7280;">No lore entries yet.</div>`;
+
+        app.innerHTML = `
+          <img class="photo" src="${imageURL}" alt="Hat #${tokenId} Crown Stitch Fingerprint" />
+          <div class="content">
+            <div class="label">Colorway</div>
+            <div class="value"><strong>${hat.colorway}</strong></div>
+
+            <div class="label">Current Owner</div>
+            <div class="value mono">${owner}</div>
+
+            <div class="label">Baseline Stitch Hash (PUF)</div>
+            <div class="value mono">${hat.stitchHash}</div>
+
+            <div class="label">Provenance & Lore Log</div>
+            ${loreHTML}
+
+            <a class="btn" href="https://basescan.org/token/${CONTRACT_ADDRESS}?a=${tokenId}" target="_blank">
+              View Token on BaseScan
+            </a>
+          </div>
+        `;
+      } catch (err) {
+        app.innerHTML = `<div class="status">Could not load Hat #${tokenId}.<br/><br/><small>${err.message}</small></div>`;
+      }
+    }
+
+    loadHat();
+  </script>
+</body>
+</html>
