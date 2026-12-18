@@ -146,6 +146,7 @@
       font-weight: 600;
       margin-bottom: 14px;
       text-align: center;
+      line-height: 1.4;
     }
     .result-banner.ok {
       background: rgba(16, 185, 129, 0.14);
@@ -184,7 +185,6 @@
     const CONTRACT_ADDRESS = "0xfD49B8e1c408ba4f174AD3005203862fA0B43D13";
     const RPC_URL = "https://mainnet.base.org";
     const IPFS_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
-    // Add future minted token IDs here as you drop new hats (e.g. [1, 2, 3])
     const MINTED_IDS = [1];
 
     const ABI = [
@@ -295,6 +295,36 @@
       });
     }
 
+    function colorSimilarity(camCanvas, refCanvas) {
+      const bins = 8; // 8x8x8 RGB color signature
+      const size = bins * bins * bins;
+      function getHist(canvas) {
+        const ctx = canvas.getContext("2d");
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const h = new Float32Array(size);
+        let total = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = Math.min(bins - 1, Math.floor(data[i] / 32));
+          const g = Math.min(bins - 1, Math.floor(data[i + 1] / 32));
+          const b = Math.min(bins - 1, Math.floor(data[i + 2] / 32));
+          h[r * bins * bins + g * bins + b]++;
+          total++;
+        }
+        for (let i = 0; i < size; i++) h[i] /= (total || 1);
+        return h;
+      }
+      const h1 = getHist(camCanvas);
+      const h2 = getHist(refCanvas);
+      let dot = 0, m1 = 0, m2 = 0;
+      for (let i = 0; i < size; i++) {
+        dot += h1[i] * h2[i];
+        m1 += h1[i] * h1[i];
+        m2 += h2[i] * h2[i];
+      }
+      const sim = (dot / (Math.sqrt(m1 * m2) || 1)) * 100;
+      return Math.round(sim);
+    }
+
     function scoreORBMatch(camCanvas, refCanvas) {
       const srcCam = cv.imread(camCanvas);
       const srcRef = cv.imread(refCanvas);
@@ -303,7 +333,7 @@
       cv.cvtColor(srcCam, grayCam, cv.COLOR_RGBA2GRAY);
       cv.cvtColor(srcRef, grayRef, cv.COLOR_RGBA2GRAY);
 
-      const orb = new cv.ORB(800);
+      const orb = new cv.ORB(1500);
       const kp1 = new cv.KeyPointVector();
       const kp2 = new cv.KeyPointVector();
       const des1 = new cv.Mat();
@@ -320,7 +350,7 @@
         const matches = new cv.DMatchVector();
         bf.match(des1, des2, matches);
         for (let i = 0; i < matches.size(); i++) {
-          if (matches.get(i).distance < 52) goodMatches++;
+          if (matches.get(i).distance < 62) goodMatches++;
         }
         bf.delete();
         matches.delete();
@@ -334,7 +364,7 @@
       const video = document.getElementById("video");
       const btn = document.getElementById("captureBtn");
       btn.disabled = true;
-      btn.textContent = "Matching stitches against Base...";
+      btn.textContent = "Matching stitches & color against Base...";
 
       const camCanvas = document.getElementById("camCanvas");
       camCanvas.width = 480;
@@ -350,6 +380,7 @@
       try {
         let bestId = null;
         let bestScore = 0;
+        let bestColor = 0;
 
         for (const id of MINTED_IDS) {
           const data = await fetchHatData(id);
@@ -359,22 +390,30 @@
           refCanvas.height = 480;
           refCanvas.getContext("2d").drawImage(refImg, 0, 0, 480, 480);
 
-          const score = scoreORBMatch(camCanvas, refCanvas);
-          if (score > bestScore) {
-            bestScore = score;
+          const orbScore = scoreORBMatch(camCanvas, refCanvas);
+          const colScore = colorSimilarity(camCanvas, refCanvas);
+
+          const combined = orbScore * 2 + colScore;
+          const bestCombined = bestScore * 2 + bestColor;
+          if (combined > bestCombined) {
+            bestScore = orbScore;
+            bestColor = colScore;
             bestId = id;
           }
         }
 
-        const MATCH_THRESHOLD = 18;
-        if (bestId !== null && bestScore >= MATCH_THRESHOLD) {
-          await showHatCard(bestId, { matched: true, score: bestScore });
+        const isMatch = (bestScore >= 10 && bestColor >= 55) || bestScore >= 22;
+        if (bestId !== null && isMatch) {
+          await showHatCard(bestId, { matched: true, score: bestScore, color: bestColor });
         } else {
           document.getElementById("badge").className = "badge fail";
           document.getElementById("badge").textContent = "Unverified";
           document.getElementById("app").innerHTML = `
             <div class="content">
-              <div class="result-banner fail">No Match Found (${bestScore} stitch points matched)</div>
+              <div class="result-banner fail">
+                No Match Found<br/>
+                <span style="font-weight:400;font-size:0.8rem;">${bestScore} stitch points • ${bestColor}% color match</span>
+              </div>
               <div class="status" style="padding:6px 4px 12px;">
                 Make sure the hat is flipped inside out in good light, fill the circle with the crown center, and try again.
               </div>
@@ -412,7 +451,7 @@
           : `<div class="value" style="color:#6b7280;">No lore entries yet.</div>`;
 
         const bannerHTML = scanResult?.matched
-          ? `<div class="result-banner ok">Authentic Crown Match — ${scanResult.score} stitch keypoints locked</div>`
+          ? `<div class="result-banner ok">Authentic Crown Match<br/><span style="font-weight:400;font-size:0.8rem;">${scanResult.score} stitch keypoints • ${scanResult.color}% color match</span></div>`
           : "";
 
         document.getElementById("app").innerHTML = `
