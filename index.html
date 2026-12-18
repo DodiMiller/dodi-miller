@@ -346,7 +346,7 @@
       cv.cvtColor(srcCam, grayCamRaw, cv.COLOR_RGBA2GRAY);
       cv.cvtColor(srcRef, grayRefRaw, cv.COLOR_RGBA2GRAY);
 
-      // CLAHE local-contrast normalization (evens out shadows & dim room lighting)
+      // CLAHE local-contrast normalization
       const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
       clahe.apply(grayCamRaw, grayCam);
       clahe.apply(grayRefRaw, grayRef);
@@ -460,8 +460,8 @@
           }
         }
 
-        // Balanced gate with CLAHE: >= 7 locked stitches AND >= 55% 3D RGB color match
-        const isMatch = bestInliers >= 7 && bestColor >= 55;
+        // Updated threshold: >= 5 locked stitches AND >= 62% 3D RGB color match
+        const isMatch = bestInliers >= 5 && bestColor >= 62;
         if (bestId !== null && isMatch) {
           await showHatCard(bestId, {
             matched: true,
