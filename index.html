@@ -490,7 +490,8 @@
           }
         }
 
-        const isMatch = bestValidGeom && bestInliers >= 5 && bestColor >= 60;
+        // Sweet-spot gate: >= 6 locked, >= 22 unique, >= 42% 3x3 zone color
+        const isMatch = bestValidGeom && bestInliers >= 6 && bestRatio >= 22 && bestColor >= 42;
         if (bestId !== null && isMatch) {
           await showHatCard(bestId, {
             matched: true,
